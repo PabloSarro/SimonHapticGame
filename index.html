@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Simon Haptic Game</title>
+<style>
+    :root{
+        --btn-size:150px;
+        --primary-colors: #ff6b6b, #4ecdc4, #feca57, #1dd1a1; /* 4 colors for cells */
+    }
+
+    body{
+        font-family: system-ui, Segoe UI, Roboto, Arial;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: flex-start;
+        height: 100vh;
+        margin: 0;
+        padding: 24px;
+        background: #f0f3f7;
+        color: #111;
+        transition: background 0.3s;
+    }
+
+    h1{
+        margin: 0 0 16px;
+        font-size: 2em;
+        color: #333;
+        text-shadow: 0 1px 2px rgba(0,0,0,0.1);
+    }
+
+    #status-bar{
+        width: 100%;
+        max-width: 720px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 16px;
+    }
+
+    #game-area{
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 16px;
+        width: 100%;
+    }
+
+    #grid{
+        display: grid;
+        grid-template-columns: repeat(2, var(--btn-size));
+        grid-auto-rows: var(--btn-size);
+        gap: 20px;
+        justify-content: center;
+        align-items: center;
+    }
+
+    .cell {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        border-radius: 24px; /* more rounded */
+        background: #eee;
+        border: 2px solid #ccc;
+        cursor: pointer;
+        user-select: none;
+        font-weight: 700;
+        font-size: 22px;
+        width: var(--btn-size);
+        aspect-ratio: 1 / 1;
+        box-shadow: 0 4px 8px rgba(0,0,0,0.08);
+        transition: transform 0.15s, box-shadow 0.15s, background 0.2s;
+    }
+
+    .cell:hover {
+        transform: translateY(-3px);
+        box-shadow: 0 8px 16px rgba(0,0,0,0.15);
+    }
+
+    .cell:active {
+        transform: translateY(1px);
+        background: #ddd;
+        box-shadow: 0 2px 6px rgba(0,0,0,0.1);
+    }
+
+    .pattern{
+        font-size: 28px;
+        margin-bottom: 4px;
+        text-shadow: 0 1px 2px rgba(0,0,0,0.2);
+        color: #333;
+    }
+
+    #controls {
+        display: flex;
+        justify-content: center; /* center the button */
+        width: 100%;
+        margin-bottom: 16px;
+    }
+
+    #startBtn {
+        padding: 16px 24px;
+        font-size: 19px;  /* bigger text */
+    }
+
+    button{
+        padding: 10px 16px;
+        font-size: 16px;
+        cursor: pointer;
+        border-radius: 8px;
+        border: none;
+        background: linear-gradient(145deg, #4e54c8, #8f94fb);
+        color: white;
+        font-weight: 600;
+        box-shadow: 0 4px 8px rgba(0,0,0,0.15);
+        transition: transform 0.15s, box-shadow 0.15s;
+    }
+
+    button:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 6px 12px rgba(0,0,0,0.2);
+    }
+
+    button:active {
+        transform: translateY(1px);
+        box-shadow: 0 2px 6px rgba(0,0,0,0.1);
+    }
+
+    #message{
+        height: 30px;
+        font-size: 20px;
+        font-weight: 700;
+        text-align: center;
+    }
+
+    #lives {
+        font-size: 20px;
+        color: black;
+        margin-top: 18px;  /* spacing below grid */
+    }
+
+    /* Color each cell differently */
+    .cell:nth-child(1) { background: linear-gradient(145deg, #ff6b6b, #ff8787); }
+    .cell:nth-child(2) { background: linear-gradient(145deg, #feca57, #ffd32a); }
+    .cell:nth-child(3) { background: linear-gradient(145deg, #1dd1a1, #10ac84); }
+    .cell:nth-child(4) { background: linear-gradient(145deg, #4ecdc4, #48dbfb); }
+
+</style>
+</head>
+<body>
+
+<h1>Simon Haptic Game</h1>
+
+<div id="status-bar">
+  <div id="status">Disconnected</div>
+  <div>
+    <button id="connectBtn">Connect Device</button>
+  </div>
+</div>
+
+<div id="game-area">
+  <div id="controls">
+    <button id="startBtn">Start Game</button>
+  </div>
+
+  <div id="message" aria-live="polite"></div>
+
+  <div id="grid" aria-hidden="false"></div>
+
+  <div id="lives">Lives: 3</div>
+</div>
+
+<script type="module">
+import { LogitechHapticDriver } from './logitech-haptic-driver.js';
+
+/* -------------------------
+   Configuration & mapping
+   ------------------------- */
+const DOT_EFFECT_ID = 2; // <= user requested: use effect id 2 for dot
+const DOT_DURATION_MS = 50;   // perceived dot duration (we wait this after triggering)
+const DASH_REPETITIONS = 20;   // number of quick dots to approximate a long "line"
+const REP_GAP_MS = 6;        // tiny gap between repetitions when simulating a line
+const SYMBOL_GAP_MS = 300;    // gap between symbols inside same packet (e.g. between '.' and '.' in "..")
+const PACKET_GAP_MS = 1000;   // gap between different boxes in the Simon sequence
+
+// internal pattern used for vibration
+const PATTERNS = ['.', '-', '..', '--'];
+
+// optional: what to show visually in each box
+const DISPLAY_PATTERNS = ['●', '—', '● ●', '— —'];
+
+/* -------------------------
+   State
+   ------------------------- */
+const driver = new LogitechHapticDriver();
+let connected = false;
+let playingSequence = false;     // true while Simon plays
+let simon = [];
+let playerInput = [];
+let lives = 3;
+let currentLength = 1;
+
+/* -------------------------
+   DOM */
+const connectBtn = document.getElementById('connectBtn');
+const statusEl = document.getElementById('status');
+const grid = document.getElementById('grid');
+const startBtn = document.getElementById('startBtn');
+const messageEl = document.getElementById('message');
+const livesEl = document.getElementById('lives');
+
+/* -------------------------
+   Build UI (4 big cells)
+   ------------------------- */
+for (let i = 0; i < 4; i++) {
+  const cell = document.createElement('div');
+  cell.className = 'cell';
+  cell.dataset.id = String(i);
+
+  const pattern = document.createElement('div');
+  pattern.className = 'pattern';
+  pattern.textContent = DISPLAY_PATTERNS[i];
+  cell.appendChild(pattern);
+
+  const label = document.createElement('div');
+  cell.appendChild(label);
+
+  cell.addEventListener('click', async () => {
+    await onCellClick(i);
+  });
+
+  grid.appendChild(cell);
+}
+
+/* -------------------------
+   Connection handlers
+   ------------------------- */
+connectBtn.addEventListener('click', async () => {
+  try {
+    if (driver.connectedDevice) {
+      await driver.disconnect();
+      setDisconnected();
+    } else {
+      const dev = await driver.connect();
+      setConnected(dev.productName || 'Logitech Device');
+    }
+  } catch (err) {
+    if (!String(err?.message).includes('No device selected')) alert(err?.message || err);
+  }
+});
+
+function setConnected(name) {
+  connected = true;
+  statusEl.textContent = `Connected: ${name}`;
+  statusEl.style.color = 'green';
+  connectBtn.textContent = 'Disconnect';
+}
+
+function setDisconnected() {
+  connected = false;
+  statusEl.textContent = 'Disconnected';
+  statusEl.style.color = '';
+  connectBtn.textContent = 'Connect Device';
+}
+
+/* -------------------------
+   Start / Game control
+   ------------------------- */
+startBtn.addEventListener('click', async () => {
+  if (!connected) {
+    alert('Please connect the device first.');
+    return;
+  }
+  resetGame();
+  await nextRound();
+});
+
+function resetGame() {
+  simon = [];
+  playerInput = [];
+  lives = 3;
+  currentLength = 1;
+  playingSequence = false;
+  updateLives();
+  setMessage('');
+}
+
+/* -------------------------
+   Helpers for UI
+   ------------------------- */
+function updateLives() { livesEl.textContent = `Lives: ${lives}`; }
+function setMessage(txt, color) { messageEl.textContent = txt; messageEl.style.color = color || 'black'; }
+
+/* -------------------------
+   Core: play a symbol (dot or dash) using dot effect repetitions
+   - dot: single DOT_EFFECT_ID trigger, wait DOT_DURATION_MS
+   - dash: simulate by rapidly repeating DOT_EFFECT_ID DASH_REPETITIONS times with REP_GAP_MS
+   ------------------------- */
+async function playSymbol(symbol) {
+  if (!driver.connectedDevice) return;
+  if (symbol === '.') {
+    await driver.triggerHaptic(DOT_EFFECT_ID);
+    await sleep(DOT_DURATION_MS);
+  } else if (symbol === '-') {
+    for (let k = 0; k < DASH_REPETITIONS; k++) {
+      await driver.triggerHaptic(DOT_EFFECT_ID);
+      // small separation to avoid merging into a single perceived pulse; user requested "almost 0 ms"
+      await sleep(REP_GAP_MS);
+    }
+  }
+}
+
+/* Play the full pattern for a given box id (pattern is string like ".", "..", "--", etc.)
+   Rules:
+   - play each symbol sequentially (dot/dash)
+   - between symbols in same packet: SYMBOL_GAP_MS
+   - after the whole packet: PACKET_GAP_MS
+*/
+async function playPatternForBox(boxId) {
+  const pattern = PATTERNS[boxId];
+  for (let i = 0; i < pattern.length; i++) {
+    const sym = pattern[i];
+    await playSymbol(sym);
+    if (i < pattern.length - 1) await sleep(SYMBOL_GAP_MS);
+  }
+  await sleep(PACKET_GAP_MS);
+}
+
+/* -------------------------
+   Simon sequence logic
+   ------------------------- */
+async function nextRound() {
+  setMessage('Watch the sequence...', 'black');
+  await sleep(800); // pause before sequence starts
+  
+  // extend sequence by one random box
+  simon.push(Math.floor(Math.random() * 4));
+  playerInput = [];
+  playingSequence = true;
+
+  // Play full sequence (boxes in order)
+  for (let i = 0; i < simon.length; i++) {
+    const id = simon[i];
+    await playPatternForBox(id);
+  }
+
+  playingSequence = false;
+  setMessage('Your turn', 'black');
+}
+
+/* -------------------------
+   Player interaction
+   ------------------------- */
+async function onCellClick(boxId) {
+  if (playingSequence) return; // ignore clicks while sequence plays
+  if (!connected) return;
+  // immediate feedback vibration for click: play the box pattern fast (but shorter packet gap)
+  // We'll play the pattern but reduce packet gap so click feels snappier
+  await playClickFeedback(boxId);
+
+  playerInput.push(boxId);
+  const idx = playerInput.length - 1;
+
+  if (playerInput[idx] !== simon[idx]) {
+    // wrong
+    lives--;
+    updateLives();
+    setMessage('WRONG!', 'red');
+    // play a "long" feedback by simulating a longer repeated-dot burst
+    await playLongWrongFeedback();
+    if (lives <= 0) {
+      setMessage('Game over — click Start Game to play again', 'red');
+      // stop game: require explicit restart
+      playingSequence = false;
+      return;
+    } else {
+      // retry current sequence (do not extend, do not reset simon)
+      playerInput = [];
+      await sleep(500); // brief pause then replay sequence
+      await playSequenceRetry();
+      return;
+    }
+  }
+
+  // correct so far
+  if (playerInput.length === simon.length) {
+    await sleep(600);
+    // full correct sequence
+    setMessage('CORRECT!', 'green');
+    await playCorrectFeedback();
+    // extend next round
+    await sleep(600);
+    await nextRound();
+  } else {
+    // still in-progress; wait for more clicks
+  }
+}
+
+/* Quick click feedback: play the pattern but shorten inter-symbol and packet gaps so it's snappier */
+async function playClickFeedback(boxId) {
+  if (!driver.connectedDevice) return;
+  const pattern = PATTERNS[boxId];
+  for (let i = 0; i < pattern.length; i++) {
+    const sym = pattern[i];
+    if (sym === '.') {
+      await driver.triggerHaptic(DOT_EFFECT_ID);
+      await sleep(DOT_DURATION_MS);
+    } else {
+      // dash: simulate with fewer repetitions when used as click feedback
+      for (let k = 0; k < Math.max(3, Math.floor(DASH_REPETITIONS / 2)); k++) {
+        await driver.triggerHaptic(DOT_EFFECT_ID);
+        await sleep(REP_GAP_MS);
+      }
+    }
+    if (i < pattern.length - 1) await sleep(80); // shorter symbol gap for clicks
+  }
+}
+
+/* Replay the current Simon sequence after a mistake (retry) */
+async function playSequenceRetry() {
+  setMessage('Retrying sequence...', 'black');
+  playingSequence = true;
+  for (let id of simon) {
+    await playPatternForBox(id);
+  }
+  playingSequence = false;
+  setMessage('Your turn', 'black');
+}
+
+/* Correct feedback: 5 short DOT pulses */
+async function playCorrectFeedback() {
+  if (!driver.connectedDevice) return;
+  for (let i = 0; i < 5; i++) {
+    await driver.triggerHaptic(DOT_EFFECT_ID);
+    await sleep(DOT_DURATION_MS + 40); // small gap so pulses are perceivable
+  }
+}
+
+/* Wrong feedback (long): simulate with a larger burst of dots */
+async function playLongWrongFeedback() {
+  if (!driver.connectedDevice) return;
+  for (let i = 0; i < DASH_REPETITIONS * 2; i++) {
+    await driver.triggerHaptic(DOT_EFFECT_ID);
+    await sleep(REP_GAP_MS);
+  }
+}
+
+/* -------------------------
+   Utility
+   ------------------------- */
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+</script>
+</body>
+</html>
